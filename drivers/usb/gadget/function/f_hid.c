@@ -353,6 +353,8 @@ static ssize_t f_hidg_write(struct file *file, const char __user *buffer,
 		goto release_write_pending;
 	}
 
+	spin_lock_irqsave(&hidg->write_spinlock, flags);
+
 	hidg->req->status   = 0;
 	hidg->req->zero     = 0;
 	hidg->req->length   = count;
@@ -1020,12 +1022,11 @@ static struct usb_function *hidg_alloc(struct usb_function_instance *fi)
 
 	hidg->minor = opts->minor;
 
-#if 0 /* skip get data from userspace */
-	hidg->bInterfaceSubClass = opts->subclass;
-	hidg->bInterfaceProtocol = opts->protocol;
-	hidg->report_length = opts->report_length;
-	hidg->report_desc_length = opts->report_desc_length;
-	if (opts->report_desc) {
+	if (opts->report_desc && opts->report_desc_length > 0) {
+		hidg->bInterfaceSubClass = opts->subclass;
+		hidg->bInterfaceProtocol = opts->protocol;
+		hidg->report_length = opts->report_length;
+		hidg->report_desc_length = opts->report_desc_length;
 		hidg->report_desc = kmemdup(opts->report_desc,
 					    opts->report_desc_length,
 					    GFP_KERNEL);
@@ -1034,24 +1035,23 @@ static struct usb_function *hidg_alloc(struct usb_function_instance *fi)
 			mutex_unlock(&opts->lock);
 			return ERR_PTR(-ENOMEM);
 		}
-	}
-#else
-	if (!fdesc)
-		fdesc = &hid_data;
+	} else {
+		if (!fdesc)
+			fdesc = &hid_data;
 
-	hidg->bInterfaceSubClass = fdesc->subclass;
-	hidg->bInterfaceProtocol = fdesc->protocol;
-	hidg->report_length = fdesc->report_length;
-	hidg->report_desc_length = fdesc->report_desc_length;
-	hidg->report_desc = kmemdup(fdesc->report_desc,
-				    fdesc->report_desc_length,
-				    GFP_KERNEL);
-	if (!hidg->report_desc) {
-		kfree(hidg);
-		mutex_unlock(&opts->lock);
-		return ERR_PTR(-ENOMEM);
+		hidg->bInterfaceSubClass = fdesc->subclass;
+		hidg->bInterfaceProtocol = fdesc->protocol;
+		hidg->report_length = fdesc->report_length;
+		hidg->report_desc_length = fdesc->report_desc_length;
+		hidg->report_desc = kmemdup(fdesc->report_desc,
+					    fdesc->report_desc_length,
+					    GFP_KERNEL);
+		if (!hidg->report_desc) {
+			kfree(hidg);
+			mutex_unlock(&opts->lock);
+			return ERR_PTR(-ENOMEM);
+		}
 	}
-#endif
 
 	mutex_unlock(&opts->lock);
 

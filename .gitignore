@@ -118,3 +118,16 @@ all.config
 
 # fetched Android config fragments
 kernel/configs/android-*.cfg
+
+# Local build outputs, kernel images, logs, and backup artifacts
+/out/
+Image
+Image-*
+Image.*
+*.old
+*.rej
+*.bak
+*.log
+*.zip
+.env
+.env.*

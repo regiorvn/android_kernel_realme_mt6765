@@ -17,6 +17,7 @@
 #include "oppo_display_private_api.h"
 #include "disp_drv_log.h"
 #include <linux/fb.h>
+#include <linux/export.h>
 #include <linux/time.h>
 #include <linux/timekeeping.h>
 #include <linux/oppo_mm_kevent_fb.h>
@@ -47,7 +48,9 @@ bool oppo_display_cabc_support;
 bool oppo_display_aodlight_support;
 bool oppo_display_aod_ramless_support;
 bool oppo_display_tenbits_support;
+EXPORT_SYMBOL(oppo_display_tenbits_support);
 bool oppo_display_elevenbits_support;
+EXPORT_SYMBOL(oppo_display_elevenbits_support);
 
 int primary_display_aod_backlight(int level)
 {

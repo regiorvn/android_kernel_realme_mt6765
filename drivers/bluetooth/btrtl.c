@@ -88,6 +88,10 @@ static int rtl8723b_parse_firmware(struct hci_dev *hdev, u16 lmp_subver,
 		{ RTL_ROM_LMP_8821A, 2 },
 		{ RTL_ROM_LMP_8761A, 3 },
 		{ RTL_ROM_LMP_8822B, 8 },
+		{ RTL_ROM_LMP_8723B, 9 },	/* 8723D */
+		{ RTL_ROM_LMP_8821A, 10 },	/* 8821C */
+		{ RTL_ROM_LMP_8822B, 13 },	/* 8822C */
+		{ RTL_ROM_LMP_8761A, 14 },	/* 8761B / 8761BU */
 	};
 
 	ret = rtl_read_rom_version(hdev, &rom_version);
@@ -113,7 +117,7 @@ static int rtl8723b_parse_firmware(struct hci_dev *hdev, u16 lmp_subver,
 	while (fwptr >= fw->data + (sizeof(struct rtl_epatch_header) + 3)) {
 		opcode = *--fwptr;
 		length = *--fwptr;
-		data = *--fwptr;
+		data = *(fwptr - 1);
 
 		BT_DBG("check op=%x len=%x data=%x", opcode, length, data);
 
@@ -224,6 +228,7 @@ static int rtl_download_firmware(struct hci_dev *hdev,
 	int frag_len = RTL_FRAG_LEN;
 	int ret = 0;
 	int i;
+	int j = 0;
 
 	dl_cmd = kmalloc(sizeof(struct rtl_download_cmd), GFP_KERNEL);
 	if (!dl_cmd)
@@ -234,7 +239,10 @@ static int rtl_download_firmware(struct hci_dev *hdev,
 
 		BT_DBG("download fw (%d/%d)", i, frag_num);
 
-		dl_cmd->index = i;
+		dl_cmd->index = j++;
+		if (dl_cmd->index == 0x7f)
+			j = 1;
+
 		if (i == (frag_num - 1)) {
 			dl_cmd->index |= 0x80; /* data end */
 			frag_len = fw_len % RTL_FRAG_LEN;
@@ -247,7 +255,7 @@ static int rtl_download_firmware(struct hci_dev *hdev,
 		if (IS_ERR(skb)) {
 			BT_ERR("%s: download fw command failed (%ld)",
 			       hdev->name, PTR_ERR(skb));
-			ret = -PTR_ERR(skb);
+			ret = PTR_ERR(skb);
 			goto out;
 		}
 
@@ -321,35 +329,19 @@ out:
 	return ret;
 }
 
+static struct sk_buff *btrtl_read_local_version(struct hci_dev *hdev);
+
 static int btrtl_setup_rtl8723b(struct hci_dev *hdev, u16 lmp_subver,
-				const char *fw_name)
+				const char *fw_name, const char *cfg_name)
 {
 	unsigned char *fw_data = NULL;
 	const struct firmware *fw;
+	struct sk_buff *skb;
+	struct hci_rp_read_local_version *resp;
 	int ret;
 	int cfg_sz;
 	u8 *cfg_buff = NULL;
 	u8 *tbuff;
-	char *cfg_name = NULL;
-
-	switch (lmp_subver) {
-	case RTL_ROM_LMP_8723B:
-		cfg_name = "rtl_bt/rtl8723b_config.bin";
-		break;
-	case RTL_ROM_LMP_8821A:
-		cfg_name = "rtl_bt/rtl8821a_config.bin";
-		break;
-	case RTL_ROM_LMP_8761A:
-		cfg_name = "rtl_bt/rtl8761a_config.bin";
-		break;
-	case RTL_ROM_LMP_8822B:
-		cfg_name = "rtl_bt/rtl8822b_config.bin";
-		break;
-	default:
-		BT_ERR("%s: rtl: no config according to lmp_subver %04x",
-		       hdev->name, lmp_subver);
-		break;
-	}
 
 	if (cfg_name) {
 		cfg_sz = rtl_load_config(hdev, cfg_name, &cfg_buff);
@@ -388,6 +380,18 @@ static int btrtl_setup_rtl8723b(struct hci_dev *hdev, u16 lmp_subver,
 	BT_INFO("cfg_sz %d, total size %d", cfg_sz, ret);
 
 	ret = rtl_download_firmware(hdev, fw_data, ret);
+	if (ret < 0)
+		goto out;
+
+	/* Re-read local version to confirm patched firmware is active */
+	skb = btrtl_read_local_version(hdev);
+	if (!IS_ERR(skb)) {
+		resp = (struct hci_rp_read_local_version *)skb->data;
+		BT_INFO("%s: rtl: fw version hci_ver=%02x hci_rev=%04x lmp_ver=%02x lmp_subver=%04x",
+			hdev->name, resp->hci_ver, le16_to_cpu(resp->hci_rev),
+			resp->lmp_ver, le16_to_cpu(resp->lmp_subver));
+		kfree_skb(skb);
+	}
 
 out:
 	release_firmware(fw);
@@ -424,18 +428,19 @@ int btrtl_setup_realtek(struct hci_dev *hdev)
 {
 	struct sk_buff *skb;
 	struct hci_rp_read_local_version *resp;
-	u16 lmp_subver;
+	u16 hci_rev, lmp_subver;
 
 	skb = btrtl_read_local_version(hdev);
 	if (IS_ERR(skb))
-		return -PTR_ERR(skb);
+		return PTR_ERR(skb);
 
 	resp = (struct hci_rp_read_local_version *)skb->data;
-	BT_INFO("%s: rtl: examining hci_ver=%02x hci_rev=%04x lmp_ver=%02x "
-		"lmp_subver=%04x", hdev->name, resp->hci_ver, resp->hci_rev,
-		resp->lmp_ver, resp->lmp_subver);
-
+	hci_rev = le16_to_cpu(resp->hci_rev);
 	lmp_subver = le16_to_cpu(resp->lmp_subver);
+	BT_INFO("%s: rtl: examining hci_ver=%02x hci_rev=%04x lmp_ver=%02x "
+		"lmp_subver=%04x", hdev->name, resp->hci_ver, hci_rev,
+		resp->lmp_ver, lmp_subver);
+
 	kfree_skb(skb);
 
 	/* Match a set of subver values that correspond to stock firmware,
@@ -449,17 +454,42 @@ int btrtl_setup_realtek(struct hci_dev *hdev)
 	case RTL_ROM_LMP_3499:
 		return btrtl_setup_rtl8723a(hdev);
 	case RTL_ROM_LMP_8723B:
+		if (hci_rev == 0x000d)
+			return btrtl_setup_rtl8723b(hdev, lmp_subver,
+						    "rtl_bt/rtl8723d_fw.bin",
+						    "rtl_bt/rtl8723d_config.bin");
 		return btrtl_setup_rtl8723b(hdev, lmp_subver,
-					    "rtl_bt/rtl8723b_fw.bin");
+					    "rtl_bt/rtl8723b_fw.bin",
+					    "rtl_bt/rtl8723b_config.bin");
 	case RTL_ROM_LMP_8821A:
+		if (hci_rev == 0x000c)
+			return btrtl_setup_rtl8723b(hdev, lmp_subver,
+						    "rtl_bt/rtl8821c_fw.bin",
+						    "rtl_bt/rtl8821c_config.bin");
 		return btrtl_setup_rtl8723b(hdev, lmp_subver,
-					    "rtl_bt/rtl8821a_fw.bin");
+					    "rtl_bt/rtl8821a_fw.bin",
+					    "rtl_bt/rtl8821a_config.bin");
 	case RTL_ROM_LMP_8761A:
+		if (hci_rev == 0x000b) {
+			if (hdev->bus == HCI_USB)
+				return btrtl_setup_rtl8723b(hdev, lmp_subver,
+							    "rtl_bt/rtl8761bu_fw.bin",
+							    "rtl_bt/rtl8761bu_config.bin");
+			return btrtl_setup_rtl8723b(hdev, lmp_subver,
+						    "rtl_bt/rtl8761b_fw.bin",
+						    "rtl_bt/rtl8761b_config.bin");
+		}
 		return btrtl_setup_rtl8723b(hdev, lmp_subver,
-					    "rtl_bt/rtl8761a_fw.bin");
+					    "rtl_bt/rtl8761a_fw.bin",
+					    "rtl_bt/rtl8761a_config.bin");
 	case RTL_ROM_LMP_8822B:
+		if (hci_rev == 0x000c)
+			return btrtl_setup_rtl8723b(hdev, lmp_subver,
+						    "rtl_bt/rtl8822cu_fw.bin",
+						    "rtl_bt/rtl8822cu_config.bin");
 		return btrtl_setup_rtl8723b(hdev, lmp_subver,
-					    "rtl_bt/rtl8822b_fw.bin");
+					    "rtl_bt/rtl8822b_fw.bin",
+					    "rtl_bt/rtl8822b_config.bin");
 	default:
 		BT_INFO("rtl: assuming no firmware upload needed.");
 		return 0;
@@ -471,3 +501,22 @@ MODULE_AUTHOR("Daniel Drake <drake@endlessm.com>");
 MODULE_DESCRIPTION("Bluetooth support for Realtek devices ver " VERSION);
 MODULE_VERSION(VERSION);
 MODULE_LICENSE("GPL");
+MODULE_FIRMWARE("rtl_bt/rtl8723a_fw.bin");
+MODULE_FIRMWARE("rtl_bt/rtl8723b_fw.bin");
+MODULE_FIRMWARE("rtl_bt/rtl8723b_config.bin");
+MODULE_FIRMWARE("rtl_bt/rtl8723d_fw.bin");
+MODULE_FIRMWARE("rtl_bt/rtl8723d_config.bin");
+MODULE_FIRMWARE("rtl_bt/rtl8761a_fw.bin");
+MODULE_FIRMWARE("rtl_bt/rtl8761a_config.bin");
+MODULE_FIRMWARE("rtl_bt/rtl8761b_fw.bin");
+MODULE_FIRMWARE("rtl_bt/rtl8761b_config.bin");
+MODULE_FIRMWARE("rtl_bt/rtl8761bu_fw.bin");
+MODULE_FIRMWARE("rtl_bt/rtl8761bu_config.bin");
+MODULE_FIRMWARE("rtl_bt/rtl8821a_fw.bin");
+MODULE_FIRMWARE("rtl_bt/rtl8821a_config.bin");
+MODULE_FIRMWARE("rtl_bt/rtl8821c_fw.bin");
+MODULE_FIRMWARE("rtl_bt/rtl8821c_config.bin");
+MODULE_FIRMWARE("rtl_bt/rtl8822b_fw.bin");
+MODULE_FIRMWARE("rtl_bt/rtl8822b_config.bin");
+MODULE_FIRMWARE("rtl_bt/rtl8822cu_fw.bin");
+MODULE_FIRMWARE("rtl_bt/rtl8822cu_config.bin");
