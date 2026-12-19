@@ -116,6 +116,11 @@ if [ -w /sys/module/usbcore/parameters/autosuspend ]; then
   echo -1 > /sys/module/usbcore/parameters/autosuspend
 fi
 
+# Expose /system/lib/modules at /lib/modules so modprobe works natively
+if [ -d "/system/lib/modules/$(uname -r)" ] && [ -d /lib/modules ]; then
+  mount --bind /system/lib/modules /lib/modules 2>/dev/null || true
+fi
+
 # Auto-load USB Bluetooth stack (btusb + Realtek RTL8761BU)
 MODBASE="/system/lib/modules/$(uname -r)/kernel/drivers/bluetooth"
 if [ -d "$MODBASE" ]; then

@@ -9587,7 +9587,32 @@ wlanoidSetCurrentAddr(IN struct ADAPTER *prAdapter,
 		      IN void *pvSetBuffer, IN uint32_t u4SetBufferLen,
 		      OUT uint32_t *pu4SetInfoLen)
 {
-	log_dbg(REQ, WARN, "Not support\n");
+	uint8_t *pucMacAddr = (uint8_t *)pvSetBuffer;
+
+	ASSERT(prAdapter);
+	ASSERT(pu4SetInfoLen);
+
+	if (!pucMacAddr || u4SetBufferLen < PARAM_MAC_ADDR_LEN)
+		return WLAN_STATUS_INVALID_LENGTH;
+
+	*pu4SetInfoLen = PARAM_MAC_ADDR_LEN;
+
+	COPY_MAC_ADDR(prAdapter->rMyMacAddr, pucMacAddr);
+	COPY_MAC_ADDR(prAdapter->rWifiVar.aucMacAddress, pucMacAddr);
+
+	if (prAdapter->prAisBssInfo) {
+		uint8_t ucBssIdx = prAdapter->prAisBssInfo->ucBssIndex;
+
+		COPY_MAC_ADDR(prAdapter->prAisBssInfo->aucOwnMacAddr,
+			      pucMacAddr);
+		if (IS_NET_ACTIVE(prAdapter, ucBssIdx)) {
+			nicDeactivateNetwork(prAdapter, ucBssIdx);
+			nicActivateNetwork(prAdapter, ucBssIdx);
+		}
+	}
+
+	log_dbg(REQ, INFO, "Updated FW/driver MAC address to " MACSTR "\n",
+		MAC2STR(pucMacAddr));
 
 	return WLAN_STATUS_SUCCESS;
 }				/* end of wlanoidSetCurrentAddr() */

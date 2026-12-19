@@ -1256,7 +1256,7 @@ static int rtw_net_set_mac_address(struct net_device *pnetdev, void *addr)
 		RTW_INFO(FUNC_ADPT_FMT": The net_device's is not in down state\n"
 			 , FUNC_ADPT_ARG(padapter));
 
-		return ret;
+		return -EBUSY;
 	}
 
 	/* if the net_device is linked, it's not permit to modify mac addr */
@@ -1266,7 +1266,7 @@ static int rtw_net_set_mac_address(struct net_device *pnetdev, void *addr)
 		RTW_INFO(FUNC_ADPT_FMT": The net_device's is not idle currently\n"
 			 , FUNC_ADPT_ARG(padapter));
 
-		return ret;
+		return -EBUSY;
 	}
 
 	/* check whether the input mac address is valid to permit modifying mac addr */
@@ -1274,7 +1274,7 @@ static int rtw_net_set_mac_address(struct net_device *pnetdev, void *addr)
 		RTW_INFO(FUNC_ADPT_FMT": Invalid Mac Addr for "MAC_FMT"\n"
 			 , FUNC_ADPT_ARG(padapter), MAC_ARG(sa->sa_data));
 
-		return ret;
+		return -EADDRNOTAVAIL;
 	}
 
 	_rtw_memcpy(adapter_mac_addr(padapter), sa->sa_data, ETH_ALEN); /* set mac addr to adapter */

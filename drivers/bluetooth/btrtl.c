@@ -35,6 +35,83 @@
 #define RTL_ROM_LMP_8761A	0x8761
 #define RTL_ROM_LMP_8822B	0x8822
 
+static char *bdaddr = "";
+module_param(bdaddr, charp, 0644);
+MODULE_PARM_DESC(bdaddr, "Override Realtek BT public BD_ADDR via config TLV 0x003c (AA:BB:CC:DD:EE:FF)");
+
+static void btrtl_apply_bdaddr_override(struct hci_dev *hdev,
+					u8 **cfg_buff, int *cfg_sz)
+{
+	u8 b[6], tlv[9];
+	u8 *new_buf;
+	int new_sz;
+	u16 payload_len;
+
+	if (!bdaddr || !bdaddr[0])
+		return;
+
+	if (sscanf(bdaddr, "%2hhx:%2hhx:%2hhx:%2hhx:%2hhx:%2hhx",
+		   &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) != 6) {
+		BT_WARN("%s: rtl: invalid bdaddr override '%s' (expected AA:BB:CC:DD:EE:FF)",
+			hdev->name, bdaddr);
+		return;
+	}
+
+	if ((b[0] | b[1] | b[2] | b[3] | b[4] | b[5]) == 0x00 ||
+	    (b[0] & b[1] & b[2] & b[3] & b[4] & b[5]) == 0xff) {
+		BT_WARN("%s: rtl: rejecting zero/broadcast bdaddr override",
+			hdev->name);
+		return;
+	}
+
+	/* Realtek config TLV: offset 0x003c (LE), len 0x06, BD_ADDR LSB-first */
+	tlv[0] = 0x3c;
+	tlv[1] = 0x00;
+	tlv[2] = 0x06;
+	tlv[3] = b[5];
+	tlv[4] = b[4];
+	tlv[5] = b[3];
+	tlv[6] = b[2];
+	tlv[7] = b[1];
+	tlv[8] = b[0];
+
+	if (*cfg_buff && *cfg_sz >= 6 &&
+	    (*cfg_buff)[0] == 0x55 && (*cfg_buff)[1] == 0xab &&
+	    (*cfg_buff)[2] == 0x23 && (*cfg_buff)[3] == 0x87) {
+		new_sz = *cfg_sz + sizeof(tlv);
+		new_buf = kmalloc(new_sz, GFP_KERNEL);
+		if (!new_buf)
+			return;
+		memcpy(new_buf, *cfg_buff, *cfg_sz);
+		memcpy(new_buf + *cfg_sz, tlv, sizeof(tlv));
+		payload_len = get_unaligned_le16(new_buf + 4) + sizeof(tlv);
+		put_unaligned_le16(payload_len, new_buf + 4);
+		kfree(*cfg_buff);
+		*cfg_buff = new_buf;
+		*cfg_sz = new_sz;
+	} else if (*cfg_sz == 0) {
+		new_sz = 6 + sizeof(tlv);
+		new_buf = kmalloc(new_sz, GFP_KERNEL);
+		if (!new_buf)
+			return;
+		new_buf[0] = 0x55;
+		new_buf[1] = 0xab;
+		new_buf[2] = 0x23;
+		new_buf[3] = 0x87;
+		put_unaligned_le16(sizeof(tlv), new_buf + 4);
+		memcpy(new_buf + 6, tlv, sizeof(tlv));
+		*cfg_buff = new_buf;
+		*cfg_sz = new_sz;
+	} else {
+		BT_WARN("%s: rtl: unrecognized config header; skipping bdaddr override",
+			hdev->name);
+		return;
+	}
+
+	BT_INFO("%s: rtl: overriding public BD_ADDR to %02X:%02X:%02X:%02X:%02X:%02X",
+		hdev->name, b[0], b[1], b[2], b[3], b[4], b[5]);
+}
+
 static int rtl_read_rom_version(struct hci_dev *hdev, u8 *version)
 {
 	struct rtl_rom_version_evt *rom_version;
@@ -345,10 +422,14 @@ static int btrtl_setup_rtl8723b(struct hci_dev *hdev, u16 lmp_subver,
 
 	if (cfg_name) {
 		cfg_sz = rtl_load_config(hdev, cfg_name, &cfg_buff);
-		if (cfg_sz < 0)
+		if (cfg_sz < 0) {
 			cfg_sz = 0;
+			cfg_buff = NULL;
+		}
 	} else
 		cfg_sz = 0;
+
+	btrtl_apply_bdaddr_override(hdev, &cfg_buff, &cfg_sz);
 
 	BT_INFO("%s: rtl: loading %s", hdev->name, fw_name);
 	ret = request_firmware(&fw, fw_name, &hdev->dev);

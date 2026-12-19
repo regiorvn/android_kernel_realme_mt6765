@@ -130,6 +130,10 @@ module_param_named(p2p, gprifnamep2p, charp, 0000);
 module_param_named(ap, gprifnameap, charp, 0000);
 #endif /* CFG_DRIVER_INF_NAME_CHANGE */
 
+static bool g_fgMacLock;
+module_param_named(mac_lock, g_fgMacLock, bool, 0644);
+MODULE_PARM_DESC(mac_lock, "Lock wlan0 MAC against framework resets (1=lock, 0=unlock)");
+
 /* NIC interface name */
 #define NIC_INF_NAME    "wlan%d"
 
@@ -1469,46 +1473,72 @@ static int wlanSetMacAddress(struct net_device *ndev, void *addr)
 	struct GLUE_INFO *prGlueInfo = NULL;
 	struct sockaddr *sa = NULL;
 	struct wireless_dev *wdev = NULL;
+	uint32_t u4BufLen = 0;
+	uint32_t rStatus = WLAN_STATUS_SUCCESS;
 
-	/**********************************************************************
-	 * Check if kernel passes valid data to us                            *
-	 **********************************************************************
-	 */
 	if (!ndev || !addr) {
 		DBGLOG(INIT, ERROR, "Set macaddr with ndev(%d) and addr(%d)\n",
 		       (ndev == NULL) ? 0 : 1, (addr == NULL) ? 0 : 1);
-		return WLAN_STATUS_INVALID_DATA;
+		return -EINVAL;
 	}
 
-	/**********************************************************************
-	 * Block mac address changing if this setting is not for connection   *
-	 **********************************************************************
+	sa = (struct sockaddr *)addr;
+	if (!is_valid_ether_addr(sa->sa_data)) {
+		DBGLOG(INIT, ERROR, "Reject invalid macaddr " MACSTR "\n",
+		       MAC2STR(sa->sa_data));
+		return -EADDRNOTAVAIL;
+	}
+
+	/* When mac_lock=1, keep the user-spoofed MAC intact so Android
+	 * WifiService cannot silently reset it before association.
 	 */
+	if (g_fgMacLock) {
+		DBGLOG(INIT, INFO,
+		       "mac_lock active: preserving " MACSTR ", ignoring " MACSTR "\n",
+		       MAC2STR(ndev->dev_addr), MAC2STR(sa->sa_data));
+		return 0;
+	}
+
 	wdev = ndev->ieee80211_ptr;
-	if (wdev->ssid_len > 0 || (wdev->current_bss)) {
+	if (wdev && (wdev->ssid_len > 0 || wdev->current_bss)) {
 		DBGLOG(INIT, ERROR,
 		       "Reject macaddr change due to ssid_len(%d) & bss(%d)\n",
 		       wdev->ssid_len, (wdev->current_bss == NULL) ? 0 : 1);
-		return WLAN_STATUS_NOT_ACCEPTED;
+		return -EBUSY;
 	}
 
-	/**********************************************************************
-	 * 1. Change OwnMacAddr which will be updated to FW through           *
-	 *    rlmActivateNetwork later.                                       *
-	 * 2. Change dev_addr stored in kernel to notify framework that the   *
-	 *    mac addr has been changed and what the new value is.            *
-	 **********************************************************************
-	 */
-	sa = (struct sockaddr *)addr;
 	prGlueInfo = *((struct GLUE_INFO **) netdev_priv(ndev));
+	if (!prGlueInfo || !prGlueInfo->prAdapter)
+		return -ENODEV;
+
 	prAdapter = prGlueInfo->prAdapter;
 
-	COPY_MAC_ADDR(prAdapter->prAisBssInfo->aucOwnMacAddr, sa->sa_data);
-	COPY_MAC_ADDR(prGlueInfo->prDevHandler->dev_addr, sa->sa_data);
-	DBGLOG(INIT, INFO, "Set connect random macaddr to " MACSTR ".\n",
-	       MAC2STR(prAdapter->prAisBssInfo->aucOwnMacAddr));
+	/* Serialize FW/driver MAC update through main_thread OID handler */
+	rStatus = kalIoctl(prGlueInfo,
+			   wlanoidSetCurrentAddr,
+			   sa->sa_data,
+			   ETH_ALEN,
+			   FALSE,
+			   FALSE,
+			   TRUE,
+			   &u4BufLen);
+	if (rStatus != WLAN_STATUS_SUCCESS) {
+		/* Fallback to direct struct update if OID queue is unavailable */
+		COPY_MAC_ADDR(prAdapter->rMyMacAddr, sa->sa_data);
+		COPY_MAC_ADDR(prAdapter->rWifiVar.aucMacAddress, sa->sa_data);
+		if (prAdapter->prAisBssInfo)
+			COPY_MAC_ADDR(prAdapter->prAisBssInfo->aucOwnMacAddr,
+				      sa->sa_data);
+	}
 
-	return WLAN_STATUS_SUCCESS;
+	COPY_MAC_ADDR(ndev->dev_addr, sa->sa_data);
+	if (prGlueInfo->prDevHandler && prGlueInfo->prDevHandler != ndev)
+		COPY_MAC_ADDR(prGlueInfo->prDevHandler->dev_addr, sa->sa_data);
+
+	DBGLOG(INIT, INFO, "Set macaddr to " MACSTR " (fw_sync=%u).\n",
+	       MAC2STR(ndev->dev_addr), rStatus);
+
+	return 0;
 }				/* end of wlanSetMacAddr() */
 
 /*----------------------------------------------------------------------------*/
