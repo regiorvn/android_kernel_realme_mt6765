@@ -13,21 +13,63 @@ Tested on Android 11 (Havoc-OS `RMX2185`).
   - ConfigFS USB HID, RNDIS, ECM, NCM, and Mass Storage (`nethunter.config` merged into `arch/arm64/configs/nethunter_defconfig`).
   - Fixed MediaTek's `#if 0` bypass in `drivers/usb/gadget/function/f_hid.c` so ConfigFS userspace HID report descriptors work for BadUSB/DuckHunter, and fixed the spinlock double-unlock in `f_hidg_write()`.
   - Fixed `f_ncm.c` compilation against MediaTek's `u_ether.h` (`no_skb_reserve`).
-  - Enabled `SYSVIPC`, `nftables`, IPv6 NAT, `CONFIG_BPF_JIT`, `CONFIG_CRYPTO_ADIANTUM`, and `CONFIG_USB_ANNOUNCE_NEW_DEVICES`.
+  - Enabled `SYSVIPC`, `nftables`, `ebtables`, IPv6 NAT, GRE tunneling, `CONFIG_BPF_JIT`, `CONFIG_CRYPTO_ADIANTUM`, `CONFIG_USB_ANNOUNCE_NEW_DEVICES`, Linux namespaces/cgroups (`NAMESPACES`, `USER_NS`, `PID_NS`, `NET_NS`, `VETH`, `MACVLAN`, `MEMCG`, `BINFMT_MISC`), `SQUASHFS`, `UDF`, and SocketCAN modules (`can`, `vcan`, `slcan`, `gs_usb`, `peak_usb`).
+- **MAC & Bluetooth BD_ADDR Spoofing:**
+  - Implemented `wlanoidSetCurrentAddr()` and fixed `wlanSetMacAddress()` in MediaTek `gen4m` (`wlan0`) to push MAC changes to CONNAC firmware immediately and added `/sys/module/wlan_6765_axi/parameters/mac_lock` to prevent Android `WifiService` overwrites.
+  - Added `/sys/module/btrtl/parameters/bdaddr` in `drivers/bluetooth/btrtl.c` to override the TP-Link UB500 (RTL8761BU) public BD_ADDR via Realtek config TLV `0x003c`.
 - **External USB Bluetooth (TP-Link UB500 / Realtek RTL8761BU):**
   - Backported RTL8761B/RTL8761BU support (`hci_rev=0x000b`, `project_id=14`, >127-fragment index rollover, `rtl_bt/rtl8761bu_fw.bin` + `rtl8761bu_config.bin`) in `drivers/bluetooth/btrtl.c`.
   - Added TP-Link UB500 (`2357:0604`) and companion RTL8761BU USB IDs in `drivers/bluetooth/btusb.c`.
   - Built `btusb.ko` / `btrtl.ko` / `btbcm.ko` / `btintel.ko` as loadable modules to avoid early-boot firmware loading failures.
 - **USB OTG, Serial, Ethernet & Wireless Monitor Mode:**
-  - Enabled USB serial (`ftdi_sio`, `cp210x`, `ch341`, `pl2303`, `cdc_acm`) and USB Ethernet (`rtl8152`, `ax8817x`, `cdc_ether`, `rndis_host`).
-  - Built `ath9k_htc`, `rt2800usb`, `mt7601u`, `88XXau` (`rtl8812au`), and `8188eu` (`rtl8188eus`) as loadable modules with ARM64 Makefile fixes and exported OPPO display LED symbols for `MODPOST`.
+  - Enabled USB serial (`ftdi_sio`, `cp210x`, `ch341`, `pl2303`, `option`, `qcserial`, `cdc_acm`) and USB Ethernet (`rtl8152`, `ax8817x`, `cdc_ether`, `rndis_host`).
+  - Built `ath9k_htc`, `carl9170`, `rt2800usb`, `mt7601u`, `88XXau` (`rtl8812au`), and `8188eu` (`rtl8188eus`) as loadable modules with ARM64 Makefile fixes and exported OPPO display LED symbols for `MODPOST`.
 - **Android 11 Compatibility & Optimizations:**
   - Enabled `CONFIG_MTK_VIDEOX_LINEAGE_LIVEDISPLAY` so Lineage/Havoc-OS `IDisplayColorCalibration` starts without Watchdog timeouts.
-  - Configured TCP BBR (`fq`/`fq_codel`), `deadline` default I/O scheduler for eMMC, and disabled `CONFIG_DEBUG_INFO`.
+  - Configured TCP BBR (`fq`/`fq_codel`), `deadline` default I/O scheduler for eMMC, `ZRAM_WRITEBACK`, and disabled `CONFIG_DEBUG_INFO`.
 - **AnyKernel3 Packaging (`kali-nethunter-kernel/anykernel3/anykernel.sh`):**
   - Pre-flash automatic boot partition backup to `/sdcard/NetHunter-Backup/`.
   - Auto-selects `Image.gz` vs `Image.gz-dtb` based on stock `boot.img` DTB layout.
-  - Installs `rtl8761bu_*` firmware to `/data/misc/firmware/active/rtl_bt/` (and best-effort `/vendor/firmware/rtl_bt/`) and adds a Magisk boot script (`/data/adb/service.d/99-nethunter-usb-bt.sh`) to disable USB autosuspend and auto-load `btusb`/`btrtl`.
+  - Installs `rtl8761bu_*` firmware to `/data/misc/firmware/active/rtl_bt/` (and best-effort `/vendor/firmware/rtl_bt/`) and adds a Magisk boot script (`/data/adb/service.d/99-nethunter-usb-bt.sh`) to disable USB autosuspend, bind-mount `/system/lib/modules` to `/lib/modules` for `modprobe`, and auto-load `btusb`/`btrtl`.
+
+## Spoofing Controls Usage (On Device)
+
+Run as root in NetHunter Terminal (Kali chroot) or `adb shell su`.
+
+### Internal Wi-Fi (`wlan0` — MediaTek `gen4m`)
+
+```bash
+# Unlock, disconnect from current AP, spoof MAC, then lock against Android WifiService resets
+echo 0 > /sys/module/wlan_6765_axi/parameters/mac_lock
+ip link set wlan0 down
+macchanger -r wlan0
+echo 1 > /sys/module/wlan_6765_axi/parameters/mac_lock
+ip link set wlan0 up
+
+# Verify firmware MAC sync in dmesg
+dmesg | grep -iE "Updated FW/driver MAC|Set macaddr|mac_lock" | tail -n 10
+
+# Restore factory MAC
+echo 0 > /sys/module/wlan_6765_axi/parameters/mac_lock
+ip link set wlan0 down && macchanger -p wlan0 && ip link set wlan0 up
+```
+
+### External USB Wi-Fi (`wlan1` — `88XXau`, `8188eu`, `ath9k_htc`, etc.)
+
+```bash
+ip link set wlan1 down && macchanger -r wlan1 && ip link set wlan1 up
+```
+
+### TP-Link UB500 (`hci0` — Realtek RTL8761BU Public BD_ADDR)
+
+```bash
+# Set target public BD_ADDR (or pass bdaddr=AA:BB:CC:DD:EE:FF when loading btrtl)
+echo "AA:BB:CC:DD:EE:FF" > /sys/module/btrtl/parameters/bdaddr
+
+# Replug the UB500 (or reload btusb) and verify
+dmesg | grep -i "rtl: overriding public BD_ADDR"
+hciconfig -a
+```
 
 ## Build Instructions
 
