@@ -130,9 +130,44 @@ module_param_named(p2p, gprifnamep2p, charp, 0000);
 module_param_named(ap, gprifnameap, charp, 0000);
 #endif /* CFG_DRIVER_INF_NAME_CHANGE */
 
-static bool g_fgMacLock;
+bool g_fgMacLock;
 module_param_named(mac_lock, g_fgMacLock, bool, 0644);
-MODULE_PARM_DESC(mac_lock, "Lock wlan0 MAC against framework resets (1=lock, 0=unlock)");
+MODULE_PARM_DESC(mac_lock, "Lock wlan0 MAC against framework resets and driver re-probes (1=lock, 0=unlock)");
+
+char *g_pcMacOverride = "";
+module_param_named(mac_override, g_pcMacOverride, charp, 0644);
+MODULE_PARM_DESC(mac_override, "Persistent wlan0 MAC override applied on Wi-Fi ON/probe (AA:BB:CC:DD:EE:FF)");
+
+uint8_t g_aucSavedMac[ETH_ALEN];
+bool g_fgHasSavedMac;
+
+bool wlanGetPersistentMacOverride(uint8_t *pucOutMac)
+{
+	u8 b[6];
+
+	if (!pucOutMac)
+		return false;
+
+	/* 1. Explicit mac_override parameter takes top priority (works even when Wi-Fi is OFF) */
+	if (g_pcMacOverride && g_pcMacOverride[0]) {
+		if (sscanf(g_pcMacOverride, "%2hhx:%2hhx:%2hhx:%2hhx:%2hhx:%2hhx",
+			   &b[0], &b[1], &b[2], &b[3], &b[4], &b[5]) == 6 &&
+		    is_valid_ether_addr(b)) {
+			COPY_MAC_ADDR(pucOutMac, b);
+			return true;
+		}
+		DBGLOG(INIT, WARN, "Ignoring invalid mac_override '%s'\n",
+		       g_pcMacOverride);
+	}
+
+	/* 2. Preserve last macchanger/SIOCSIFHWADDR MAC across wlanRemove/wlanProbe when mac_lock=1 */
+	if (g_fgMacLock && g_fgHasSavedMac && is_valid_ether_addr(g_aucSavedMac)) {
+		COPY_MAC_ADDR(pucOutMac, g_aucSavedMac);
+		return true;
+	}
+
+	return false;
+}
 
 /* NIC interface name */
 #define NIC_INF_NAME    "wlan%d"
@@ -1534,6 +1569,10 @@ static int wlanSetMacAddress(struct net_device *ndev, void *addr)
 	COPY_MAC_ADDR(ndev->dev_addr, sa->sa_data);
 	if (prGlueInfo->prDevHandler && prGlueInfo->prDevHandler != ndev)
 		COPY_MAC_ADDR(prGlueInfo->prDevHandler->dev_addr, sa->sa_data);
+
+	/* Remember user-assigned MAC so it survives wlanRemove/wlanProbe if mac_lock=1 */
+	COPY_MAC_ADDR(g_aucSavedMac, sa->sa_data);
+	g_fgHasSavedMac = true;
 
 	DBGLOG(INIT, INFO, "Set macaddr to " MACSTR " (fw_sync=%u).\n",
 	       MAC2STR(ndev->dev_addr), rStatus);

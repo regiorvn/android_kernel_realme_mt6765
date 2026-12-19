@@ -3914,10 +3914,20 @@ u_int8_t kalIsCardRemoved(IN struct GLUE_INFO *prGlueInfo)
  *         FALSE
  */
 /*----------------------------------------------------------------------------*/
+extern bool wlanGetPersistentMacOverride(uint8_t *pucOutMac);
+
 u_int8_t kalRetrieveNetworkAddress(IN struct GLUE_INFO *prGlueInfo,
 			IN OUT uint8_t *prMacAddr)
 {
 	ASSERT(prGlueInfo);
+
+	/* Apply persistent mac_override or locked macchanger address on probe/reset */
+	if (wlanGetPersistentMacOverride(prMacAddr)) {
+		DBGLOG(INIT, INFO,
+		       "Applying persistent wlan0 MAC override: " MACSTR "\n",
+		       MAC2STR(prMacAddr));
+		return TRUE;
+	}
 
 	/* Get MAC address override from wlan feature option */
 	prGlueInfo->fgIsMacAddrOverride =

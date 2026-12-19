@@ -38,20 +38,32 @@ Run as root in NetHunter Terminal (Kali chroot) or `adb shell su`.
 
 ### Internal Wi-Fi (`wlan0` — MediaTek `gen4m`)
 
+Because MediaTek's `wmt_chrdev_wifi` unregisters and re-probes `wlan0` when Wi-Fi is toggled off/on (or when Android restarts the interface after `wlan0 down`), two persistent sysfs controls are exposed under `/sys/module/wlan_6765_axi/parameters/`:
+
+**Method A — Persistent `mac_override` (works even while Wi-Fi is OFF):**
 ```bash
-# Unlock, disconnect from current AP, spoof MAC, then lock against Android WifiService resets
-echo 0 > /sys/module/wlan_6765_axi/parameters/mac_lock
-ip link set wlan0 down
-macchanger -r wlan0
+# Set desired MAC while Wi-Fi is OFF (or ON) and lock against framework resets
+echo "de:69:b8:6d:2b:6e" > /sys/module/wlan_6765_axi/parameters/mac_override
 echo 1 > /sys/module/wlan_6765_axi/parameters/mac_lock
-ip link set wlan0 up
+# Toggle Wi-Fi ON (or OFF -> ON); wlan0 probes directly with the spoofed MAC
+ip link show wlan0
+```
 
-# Verify firmware MAC sync in dmesg
-dmesg | grep -iE "Updated FW/driver MAC|Set macaddr|mac_lock" | tail -n 10
+**Method B — Live `macchanger` (keep Android Wi-Fi ON, disconnected from AP):**
+```bash
+echo 0 > /sys/module/wlan_6765_axi/parameters/mac_lock && \
+  macchanger -r wlan0 && \
+  echo 1 > /sys/module/wlan_6765_axi/parameters/mac_lock
+# Even if Android re-probes wlan0, the saved MAC persists while mac_lock=1
+ip link show wlan0
+dmesg | grep -iE "Updated FW/driver MAC|Set macaddr|persistent wlan0 MAC|mac_lock" | tail -n 10
+```
 
-# Restore factory MAC
+**Restore default MAC behavior:**
+```bash
+echo "" > /sys/module/wlan_6765_axi/parameters/mac_override
 echo 0 > /sys/module/wlan_6765_axi/parameters/mac_lock
-ip link set wlan0 down && macchanger -p wlan0 && ip link set wlan0 up
+# Toggle Wi-Fi OFF -> ON
 ```
 
 ### External USB Wi-Fi (`wlan1` — `88XXau`, `8188eu`, `ath9k_htc`, etc.)
